@@ -1,0 +1,138 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Launch Checker</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;max-width:900px;margin:auto;padding:24px;color:#172033}
+form{display:flex;gap:8px;flex-wrap:wrap}
+input{flex:1;min-width:220px;padding:12px;border:2px solid #172033;border-radius:4px;font:inherit}
+button{padding:12px 20px;border:0;border-radius:4px;background:#172033;color:#fff;font:inherit;cursor:pointer}
+#verdict{padding:16px;border-left:10px solid;font-size:1.3rem;font-weight:700;margin:24px 0}
+li{list-style:none;padding:8px 0;border-bottom:1px solid #ddd;overflow-wrap:anywhere}
+ul{padding:0} small{display:block;color:#555}
+#rings{display:flex;flex-wrap:wrap;gap:16px;justify-content:center;margin:24px 0;text-align:center}
+.ring{width:120px;height:120px;border-radius:50%;display:grid;place-items:center;margin-bottom:8px;background:conic-gradient(var(--c) var(--p),#e5e8ec 0)}
+.ring b{width:96px;height:96px;border-radius:50%;background:#fff;color:var(--c);display:grid;place-items:center;font-size:1.7rem}
+body{background:#fff}
+.box{background:none;color:inherit;padding:4px;cursor:pointer}
+.card{border:1px solid #ddd;border-radius:6px;padding:12px;margin:8px 0;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;background:#f3f4f6;padding:8px}
+</style>
+<h1>Is your website ready to launch?</h1>
+<form><input id="url" placeholder="example.com" aria-label="Website URL" required><button>Check website</button></form>
+<div id="out" aria-live="polite"></div>
+<script>
+const out = document.getElementById('out'), btn = document.querySelector('button');
+const el = (tag, text, parent = out) => { const e = document.createElement(tag); e.textContent = text; parent.append(e); return e; };
+document.querySelector('form').onsubmit = async ev => {
+  ev.preventDefault(); btn.disabled = true; out.textContent = 'Checking. This can take 1-2 minutes...';
+  try {
+    const r = await (await fetch('/api/audit?url=' + encodeURIComponent(document.getElementById('url').value))).json();
+    if (r.error) throw Error(r.error);
+    out.textContent = '';
+    const fails = r.checks.filter(c => !c.ok).length;
+    const [msg, color] = r.critical ? ['Not ready. Fix the critical problems first.', '#c62828']
+      : r.score < 85 ? ['You can launch, but improvements are needed.', '#b7791f'] : ['Your website is ready to launch.', '#188a45'];
+    el('div', msg).id = 'verdict';
+    document.getElementById('verdict').style.borderColor = color;
+    const total = r.checks.length, sec = r.checks.filter(c => c.group === 'Security');
+    const secPct = Math.round(100 * sec.filter(c => c.ok).length / sec.length);
+    const level = secPct < 50 ? 'Low' : secPct < 80 ? 'Medium' : 'High';
+    const isLinks = c => c.name.startsWith('Broken links');
+    const broken = r.brokenLinks + r.checks.filter(c => !c.ok && c.level === 'critical' && !isLinks(c)).length;
+    const missing = r.checks.filter(c => !c.ok && c.level !== 'critical').length;
+    const green = '#188a45', amber = '#d99a00', red = '#c62828';
+    const rings = el('div', ''); rings.id = 'rings';
+    for (const [label, value, pct, c] of [
+      ['Working items', total - fails, 100 * (total - fails) / total, green],
+      ['Missing items', missing, 100 * missing / total, amber],
+      ['Broken items', broken, broken ? 100 : 0, red],
+      [`Security (${level})`, secPct + '%', secPct, secPct < 50 ? red : secPct < 80 ? amber : green],
+      ['Speed (mobile)', r.mobile ?? 'NA', r.mobile ?? 0, r.mobile >= 90 ? green : r.mobile >= 50 || r.mobile === null ? amber : red]]) {
+      const box = el('button', '', rings); box.type = 'button'; box.className = 'box'; box.dataset.name = label;
+      const ring = el('div', '', box);
+      ring.className = 'ring'; ring.style.setProperty('--c', c); ring.style.setProperty('--p', pct + '%');
+      el('b', value, ring); el('div', label, box);
+    }
+    el('p', `${r.url} | Overall score ${r.score}% | Desktop speed ${r.desktop ?? 'NA'}`);
+    const todo = r.checks.filter(c => !c.ok).sort((a, b) => (b.level === 'critical') - (a.level === 'critical'));
+    if (todo.length) {
+      el('h2', 'Fix these first');
+      const ol = el('ol', '');
+      for (const c of todo.slice(0, 5)) el('li', `${c.name}: ${c.fix}`, ol);
+      const copy = el('button', 'Copy to-do list');
+      copy.onclick = async () => {
+        await navigator.clipboard.writeText(r.url + '\n' + todo.map((c, i) => `${i + 1}. ${c.name}: ${c.fix}`).join('\n'));
+        copy.textContent = 'Copied';
+      };
+    }
+    for (const g of new Set(r.checks.map(c => c.group))) {
+      el('h2', g); const ul = el('ul', '');
+      for (const c of r.checks.filter(c => c.group === g)) {
+        const li = el('li', (c.ok ? '✅ ' : c.level === 'critical' ? '❌ ' : '⚠️ ') + c.name, ul);
+        if (!c.ok) el('small', 'Fix: ' + c.fix, li).check2 = c;
+        li.check = c;
+      }
+    }
+
+    const note = el('p', ''); rings.after(note);
+    const filters = [c => c.ok, c => !c.ok && c.level !== 'critical', c => !c.ok && c.level === 'critical', c => c.group === 'Security', c => c.group === 'Speed'];
+    const show = (match, text) => {
+      for (const li of out.querySelectorAll('li')) if (li.check) li.hidden = !match(li.check);
+      for (const ul of out.querySelectorAll('ul')) ul.hidden = ul.previousElementSibling.hidden = ![...ul.children].some(li => !li.hidden);
+      note.textContent = text;
+    };
+    const panel = el('div', ''); note.after(panel);
+    rings.querySelectorAll('.box').forEach((box, i) => box.onclick = () => {
+      const list = r.checks.filter(filters[i]);
+      panel.textContent = ''; note.textContent = '';
+      for (const e of out.children) e.hidden = e !== rings && e !== panel;
+      const back = el('button', '← Back to summary', panel); back.type = 'button';
+      back.onclick = () => { for (const e of out.children) e.hidden = false; panel.textContent = ''; };
+      el('h2', `${box.dataset.name}: report`, panel);
+      if (i === 4 && r.mobile === null) el('p', 'Google speed score is unavailable, so only basic speed checks are shown.', panel);
+      if (!list.length) el('p', 'No items in this group.', panel);
+      for (const c of list) {
+        const card = el('div', '', panel); card.className = 'card';
+        el('strong', `${c.ok ? '✅' : c.level === 'critical' ? '❌' : '⚠️'} ${c.name}`, card);
+        el('small', `Area: ${c.group} | Status: ${c.ok ? 'Working' : c.level === 'critical' ? 'Broken' : 'Missing or needs work'}`, card);
+        if (c.ok) continue;
+        if (c.now) el('small', 'On your website now: ' + c.now, card);
+        el('small', 'What to do: ' + c.fix, card);
+        if (c.code) el('pre', c.code, card);
+      }
+      panel.scrollIntoView({ behavior: 'smooth' });
+    });
+    const all = el('button', 'Show all points'); all.type = 'button'; all.onclick = () => show(() => true, '');
+    const save = el('button', 'Download report'); save.type = 'button';
+    save.onclick = () => {
+      const lines = r.checks.map(c => `${c.ok ? 'PASS' : c.level === 'critical' ? 'CRITICAL' : 'FIX'} | ${c.group} | ${c.name}${c.ok ? '' : ' | ' + c.fix}`);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([[msg, r.url, `Score: ${r.score}%`, new Date().toLocaleString(), '', ...lines].join('\r\n')], { type: 'text/plain' }));
+      a.download = 'website-report.txt'; a.click();
+    };
+    const view = el('button', 'Simple view (for users)'); view.type = 'button';
+    let simple = false;
+    view.onclick = () => {
+      simple = !simple;
+      for (const s of out.querySelectorAll('small')) if (s.check2) s.textContent = 'Fix: ' + (simple && s.check2.simple || s.check2.fix);
+      view.textContent = simple ? 'Developer view' : 'Simple view (for users)';
+    };
+    note.before(all, ' ', save, ' ', view);
+
+    el('h2', 'Google indexing');
+    el('p', 'This tool cannot see whether Google has indexed your page. Check it with these links.');
+    for (const [label, href] of [['Search Google for your pages', 'https://www.google.com/search?q=' + encodeURIComponent('site:' + new URL(r.url).hostname)],
+      ['Inspect URL and request indexing in Search Console', 'https://search.google.com/search-console']]) {
+      const a = el('a', label, el('p', '')); a.href = href; a.target = '_blank'; a.rel = 'noopener';
+    }
+    el('h2', 'Check these yourself before launch');
+    for (const t of ['Open the site on a real phone, a tablet and a desktop', 'Submit every form and test login and payment',
+      'Take a backup of files and database', 'Verify the site in Search Console and submit the sitemap', 'Set up visitor analytics',
+      'Write useful content that answers what your visitors search for']) {
+      const label = el('label', '', el('p', '')), box = el('input', '', label);
+      box.type = 'checkbox'; box.style.cssText = 'flex:none;min-width:0;margin-right:8px'; label.append(t);
+    }
+  } catch (e) { out.textContent = e.message; }
+  btn.disabled = false;
+};
+</script>
